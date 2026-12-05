@@ -1,0 +1,75 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      FB_KEY: ${{ secrets.FIREBASE_API_KEY }}
+      FB_PROJECT: ${{ secrets.FIREBASE_PROJECT_ID }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: |
+          rm -rf _unz hisaab-kitaab
+          unzip -oq hisaab-kitaab.zip -d _unz
+          PKG="$(find _unz -name package.json -not -path '*/node_modules/*' | head -n 1)"
+          if [ -z "$PKG" ]; then echo "package.json not found inside hisaab-kitaab.zip"; exit 1; fi
+          mv "$(dirname "$PKG")" hisaab-kitaab
+          ls hisaab-kitaab
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Add Firebase keys (if saved in Secrets)
+        working-directory: hisaab-kitaab
+        run: |
+          if [ -n "$FB_KEY" ] && [ -n "$FB_PROJECT" ]; then
+            printf 'window.HK_CONFIG = { firebase: { apiKey: "%s", projectId: "%s" }, defaultCountryCode: "92", version: "1.0.0" };\n' "$FB_KEY" "$FB_PROJECT" > www/js/config.js
+            echo "Firebase keys added."
+          else
+            echo "No Firebase keys found: building in offline mode."
+          fi
+
+      - name: Install dependencies
+        working-directory: hisaab-kitaab
+        run: npm install --no-audit --no-fund
+
+      - name: Add Android platform
+        working-directory: hisaab-kitaab
+        run: npx cap add android
+
+      - name: Apply icon, splash and app name
+        working-directory: hisaab-kitaab
+        run: bash scripts/prepare-android.sh
+
+      - name: Sync web app into Android
+        working-directory: hisaab-kitaab
+        run: npx cap sync android
+
+      - name: Build APK
+        working-directory: hisaab-kitaab/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hisaab-Kitaab-APK
+          path: hisaab-kitaab/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
